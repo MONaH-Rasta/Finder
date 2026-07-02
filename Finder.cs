@@ -380,7 +380,7 @@ namespace Oxide.Plugins
 
                     var data = cachedFinder[puserid].Data[id];
                     player.MovePosition(data.Pos);
-                    player.ClientRPCPlayer(null, player, "ForcePositionTo", data.Pos);
+                    player.ClientRPC(RpcTarget.Player("ForcePositionTo", player), data.Pos);
                     returnstring += data.ToString();
                     break;
                 default:
