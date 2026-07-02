@@ -1,76 +1,413 @@
+using Newtonsoft.Json;
 using System.Collections.Generic;
 using UnityEngine;
 using System.Linq;
 using Oxide.Core.Plugins;
+using Oxide.Core.Libraries.Covalence;
 
 namespace Oxide.Plugins
 {
-    [Info("Finder", "Reneb", "3.0.5", ResourceId = 692)]
-    class Finder : RustPlugin
+    [Info("Finder", "MON@H", "3.1.0")]
+    [Description("Find Players, SleepingBags, Doors, Sleepers, and teleport to them")]
+    public class Finder : CovalencePlugin
     {
-        //////////////////////////////////////////////////////////////////////////////////////////
-        ///// Plugin References
-        //////////////////////////////////////////////////////////////////////////////////////////
-        [PluginReference]
-        Plugin PlayerDatabase;
+        #region Initialization
+        [PluginReference] private Plugin PlayerDatabase;
 
-        Dictionary<ulong, PlayerFinder> cachedFinder = new Dictionary<ulong, PlayerFinder>();
+        private Dictionary<ulong, PlayerFinder> cachedFinder = new Dictionary<ulong, PlayerFinder>();
 
-        static string findPermission = "finder.find";
-        static int findAuthlevel = 1;
+        private const string PERMISSION_FIND = "finder.find";
+        private const string PERMISSION_TP = "finder.tp";
 
-
-        protected override void LoadDefaultConfig() { }
-
-        private void CheckCfg<T>(string Key, ref T var)
+        private void Init()
         {
-            if (Config[Key] is T)
-                var = (T)Config[Key];
-            else
-                Config[Key] = var;
+            permission.RegisterPermission(PERMISSION_FIND, this);
+            permission.RegisterPermission(PERMISSION_TP, this);
+            foreach (var command in configData.chatS.commands)
+                AddCovalenceCommand(command, nameof(CmdFind));
         }
 
-        void Init()
+        private void OnServerInitialized()
         {
-            CheckCfg<int>("auth level permission", ref findAuthlevel);
-            CheckCfg<string>("oxide Permission", ref findPermission);
+            UpdateConfig();
+        }
 
+        private void UpdateConfig()
+        {
+            if (configData.chatS.commands.Length == 0)
+                configData.chatS.commands = new[] { "find" };
             SaveConfig();
         }
 
-        void Loaded()
+        #endregion Initialization
+
+        #region Configuration
+
+        private ConfigData configData;
+
+        private class ConfigData
         {
-            permission.RegisterPermission(findPermission, this);
+            [JsonProperty(PropertyName = "Global settings")]
+            public GlobalSettings globalS = new GlobalSettings();
+
+            [JsonProperty(PropertyName = "Chat settings")]
+            public ChatSettings chatS = new ChatSettings();
+
+            public class GlobalSettings
+            {
+                [JsonProperty(PropertyName = "Use permissions")]
+                public bool usePermission = true;
+
+                [JsonProperty(PropertyName = "Allow admins to use without permission")]
+                public bool adminsAllowed = true;
+            }
+
+            public class ChatSettings
+            {
+                [JsonProperty(PropertyName = "Chat command")]
+                public string[] commands = new[] { "find" };
+                [JsonProperty(PropertyName = "Chat prefix")]
+                public string prefix = "<color=#00FFFF>[Finder]</color>: ";
+
+                [JsonProperty(PropertyName = "Chat steamID icon")]
+                public ulong steamIDIcon = 0;
+            }
+        }
+
+        protected override void LoadConfig()
+        {
+            base.LoadConfig();
+            try
+            {
+                configData = Config.ReadObject<ConfigData>();
+                if (configData == null)
+                    LoadDefaultConfig();
+            }
+            catch
+            {
+                PrintError("The configuration file is corrupted");
+                LoadDefaultConfig();
+            }
+            SaveConfig();
+        }
+
+        protected override void LoadDefaultConfig()
+        {
+            PrintWarning("Creating a new configuration file");
+            configData = new ConfigData();
+        }
+
+        protected override void SaveConfig() => Config.WriteObject(configData);
+
+        #endregion Configuration
+
+        #region Localization
+
+        private string Lang(string key, string id = null, params object[] args) => string.Format(lang.GetMessage(key, this, id), args);
+
+        protected override void LoadDefaultMessages()
+        {
             lang.RegisterMessages(new Dictionary<string, string>
             {
-                {"You don't have the permission to use this command","You don't have the permission to use this command" },
-                {"ListCommands","/find player PLAYERNAME/STEAMID\n\r/find cupboard PLAYERNAME/STEAMID\n\r/find bag PLAYERNAME/STEAMID\n\r/find building PLAYERNAME/STEAMID\n\r/find item ITEMNAME MINAMOUNT\n\r/find tp FINDID" },
-                {"Multiple players found:\n\r","Multiple players found:\n\r" },
-                {"No matching players found.","No matching players found." },
-                {"You need to select a target player.","You need to select a target player." },
-                {"This player doesn't have a position","This player doesn't have a position" },
-                {"This player doesn't have any cupboard privileges","This player doesn't have any cupboard privileges" },
-                {"You didn't find anything yet","You didn't find anything yet" },
-                {"You need to select a target findid.","You need to select a target findid." },
-                {"This id is out of range.","This id is out of range." },
-                {"You are using the console, you can't tp!","You are using the console, you can't tp!" },
-                {"This player hasn't built anything yet","This player hasn't built anything yet" },
-                {"usage: /find item ITEMNAME MINAMOUNT.","usage: /find item ITEMNAME MINAMOUNT." },
-                {"You didn't use a valid item name.","You didn't use a valid item name." }
+                ["NotAllowed"] = "You do not have permission to use this command",
+                ["MultiplePlayers"] = "Multiple players found",
+                ["NoResults"] = "You didn't find anything yet.",
+                ["OutOfRange"] = "This ID is out of range.",
+                ["NoPlayers"] = "No matching players found.",
+                ["NoPosition"] = "This player doesn't have a position.",
+                ["NoBuildings"] = "This player hasn't built anything yet.",
+                ["NoBags"] = "This player doesn't have any sleeping bags.",
+                ["NoCupboardPrivileges"] = "This player doesn't have any cupboard privileges.",
+                ["SelectTargetPlayer"] = "You need to select a target player.",
+                ["SelectTargetFindID"] = "You need to select a target findid.",
+                ["CantTP"] = "You are using the console, you can't tp!",
+                ["ItemUsage"] = "Usage: <color=#FFFF00>/{0} item <ITEMNAME> <MINAMOUNT> optional:<STEAMID></color>.",
+                ["InvalidItemName"] = "You didn't use a valid item name.",
+                ["SyntaxError"] = "Syntax error occured!\n" +
+                "type <color=#FFFF00>/{0} <h | help></color> to view help",
+                ["FindSyntax"] = "Command usages:\n" +
+                "<color=#FFFF00>/{0} player <PLAYERNAME | STEAMID></color> - Find player with ID / all players with partial names.\n" +
+                "<color=#FFFF00>/{0} cupboard <PLAYERNAME | STEAMID></color> - Find all cupboards owned by a specific player.</color>\n" +
+                "<color=#FFFF00>/{0} bag <PLAYERNAME | STEAMID></color> - Find all sleeping bags owned by a specific player.\n" +
+                "<color=#FFFF00>/{0} building <PLAYERNAME | STEAMID></color> - Find all buildings owned by a specific player.\n" +
+                "<color=#FFFF00>/{0} item <ITEMNAME> <MINAMOUNT></color> - Find all items owned by a specific player.\n" +
+                "<color=#FFFF00>/{0} tp FINDID</color> - Teleport to any of your results.",
             }, this);
+            lang.RegisterMessages(new Dictionary<string, string>
+            {
+                ["NotAllowed"] = "У вас нет разрешения на использование этой команды",
+                ["MultiplePlayers"] = "Найдено несколько игроков",
+                ["NoResults"] = "Вы ещё ничего не нашли.",
+                ["OutOfRange"] = "Этот ID вне допустимого диапазона.",
+                ["NoPlayers"] = "Подходящих игроков не найдено.",
+                ["NoPosition"] = "У этого игрока нет позиции.",
+                ["NoBuildings"] = "Этот игрок еще ничего не построил.",
+                ["NoBags"] = "У этого игрока нет спальных мешков.",
+                ["NoCupboardPrivileges"] = "Этот игрок не авторизирован ни в одном шкафу.",
+                ["SelectTargetPlayer"] = "Вам нужно выбрать целевого игрока.",
+                ["SelectTargetFindID"] = "Вам нужно выбрать целевой findID.",
+                ["CantTP"] = "Вы используете консоль, вы не можете tp!",
+                ["ItemUsage"] = "Использование: <color=#FFFF00>/{0} item <ITEMNAME> <MINAMOUNT> optional:<STEAMID></color>.",
+                ["InvalidItemName"] = "Вы использовали неверное название предмета.",
+                ["SyntaxError"] = "Синтаксическая ошибка!\n" +
+                "напишите <color=#FFFF00>/{0} <h | help></color> чтобы отобразить подсказки",
+                ["FindSyntax"] = "Использование команд:\n" +
+                "<color=#FFFF00>/{0} player <PLAYERNAME | STEAMID></color> - Найти игрока по ID / всех игроков с частичным совпадением имён\n" +
+                "<color=#FFFF00>/{0} cupboard <PLAYERNAME | STEAMID></color> - Найти все шкафы, принадлежащие определенному игроку\n" +
+                "<color=#FFFF00>/{0} bag <PLAYERNAME | STEAMID></color> - Найти все спальные мешки, принадлежащие определенному игроку\n" +
+                "<color=#FFFF00>/{0} building <PLAYERNAME | STEAMID></color> - Найти все здания, принадлежащие определенному игроку\n" +
+                "<color=#FFFF00>/{0} item <ITEMNAME> <MINAMOUNT></color> - Найти все предметы, принадлежащие определенному игроку\n" +
+                "<color=#FFFF00>/{0} tp FINDID</color> - Телепортация к любому из ваших результатов",
+            }, this, "ru");
         }
 
-        bool hasPermission(BasePlayer player, string perm, int authLevel)
-        {
-            var lvl = player?.net?.connection?.authLevel;
-            if (lvl == null || lvl >= authLevel) { return true; }
+        #endregion Localization
 
-            return permission.UserHasPermission(player.userID.ToString(), perm);
+        #region Commands
+
+        private void CmdFind(IPlayer iplayer, string command, string[] args)
+        {
+            var player = (iplayer.Object as BasePlayer);
+            string returnstring = string.Empty;
+
+            if(!hasPermission(iplayer, "find"))
+            {
+                Print(iplayer, Lang("NotAllowed", player.UserIDString));
+                return;
+            }
+
+            if (args == null || args.Length == 0)
+            {
+                Print(iplayer, Lang("SyntaxError", player.UserIDString, configData.chatS.commands[0]));
+                return;
+            }
+
+            var puserid = player == null ? 0L : player.userID;
+            switch(args[0].ToLower())
+            {
+                case "h":
+                case "help":
+                    Print(iplayer, Lang("FindSyntax", player.UserIDString, configData.chatS.commands[0]));
+                    return;
+                case "player":
+                case "bag":
+                case "cupboard":
+                case "building":
+                    if(args.Length == 1)
+                    {
+                        Print(iplayer, Lang("SelectTargetPlayer", player.UserIDString));
+                        return;
+                    }
+                    var f = FindPlayerID(args[1], player);
+                    if(!(f is ulong))
+                    {
+                        Print(iplayer, f.ToString());
+                        return;
+                    }
+                    ulong targetID = (ulong)f;
+                    var d = GetPlayerInfo(targetID);
+                    returnstring = d.ToString() + ":\n";
+                    switch (args[0].ToLower())
+                    {
+                        case "player":
+                            var p = FindPosition(targetID);
+                            if(p == null)
+                            {
+                                returnstring += Lang("NoPosition", player.UserIDString);
+                            }
+                            else 
+                                d.AddFind("Position", (Vector3)p, string.Empty);
+                            break;
+                        case "bag":
+                            var bs = SleepingBag.FindForPlayer(targetID, true).ToList();
+                            if (bs.Count == 0)
+                            {
+                                returnstring += Lang("NoBags", player.UserIDString);
+                            }
+                            foreach(var b in bs)
+                            {
+                                d.AddFind(b.ShortPrefabName, b.transform.position, b.niceName);
+                            }
+                            break;
+                        case "cupboard":
+                            var cs = Resources.FindObjectsOfTypeAll<BuildingPrivlidge>().Where(x => x.authorizedPlayers.Any((ProtoBuf.PlayerNameID z) => z.userid == targetID)).ToList();
+                            if(cs.Count== 0)
+                            {
+                                returnstring += Lang("NoCupboardPrivileges", player.UserIDString);
+                            }
+                            foreach(var c in cs)
+                            {
+                                d.AddFind("Tool Cupboard", c.transform.position, string.Empty);
+                            }
+                            break;
+                        case "building":
+                            var bb = Resources.FindObjectsOfTypeAll<BuildingBlock>().Where(x => x.OwnerID == targetID).ToList();
+                            if (bb.Count == 0)
+                            {
+                                returnstring += Lang("NoBuildings", player.UserIDString);
+                            }
+                            var dic = new Dictionary<uint, Dictionary<string, object>>();
+                            foreach(var b in bb)
+                            {
+                                if(!dic.ContainsKey(b.buildingID))
+                                {
+                                Puts("b.transform.position = " + b.transform.position.ToString());
+                                    dic.Add(b.buildingID, new Dictionary<string, object>
+                                    {
+                                        {"pos", b.transform.position },
+                                        {"num", 0 }
+                                    });
+                                }
+                                dic[b.buildingID]["num"] = (int)dic[b.buildingID]["num"] + 1;
+                            }
+                            foreach (var c in dic)
+                            {
+                                d.AddFind("Building", (Vector3)c.Value["pos"], c.Value["num"].ToString());
+                            }
+                            break;
+                        default:
+                            break;
+                    }
+                    for (int i = 0; i < d.Data.Count; i++)
+                    {
+                        returnstring += i.ToString() + " - " + d.Data[i].ToString() + "\n";
+                    }
+                    if (cachedFinder.ContainsKey(puserid))
+                    {
+                        cachedFinder[puserid].Data.Clear();
+                        cachedFinder[puserid] = null;
+                        cachedFinder.Remove(puserid);
+                    }
+                    cachedFinder.Add(puserid, d);
+                    break;
+                case "item":
+                    if(args.Length < 3)
+                    {
+                        Print(iplayer, Lang("ItemUsage", player.UserIDString, configData.chatS.commands[0]));
+                        return;
+                    }
+                    var pu = GetPlayerInfo(puserid);
+                    var itemname = args[1].ToLower();
+                    ulong ownerid = 0L;
+                    if (args.Length > 3)
+                        ulong.TryParse(args[3], out ownerid);
+                    var itemamount = 0;
+                    if(!(int.TryParse(args[2], out itemamount)))
+                    {
+                        Print(iplayer, Lang("ItemUsage", player.UserIDString, configData.chatS.commands[0]));
+                        return;
+                    }
+                    ItemDefinition item = null;
+                    for(int i = 0; i < ItemManager.itemList.Count; i++)
+                    {
+                        if(ItemManager.itemList[i].displayName.english.ToLower() == itemname.ToLower())
+                        {
+                            item = ItemManager.itemList[i];
+                            break;
+                        }
+                    }
+                    if(item == null)
+                    {
+                        Print(iplayer, Lang("InvalidItemName", player.UserIDString));
+                        return;
+                    }
+                    foreach (StorageContainer sc in Resources.FindObjectsOfTypeAll<StorageContainer>())
+                    {
+                        ItemContainer inventory = sc.inventory;
+                        if (inventory == null) continue;
+                        List<Item> list = inventory.itemList.FindAll((Item x) => x.info.itemid == item.itemid);
+                        int amount = 0;
+                        if (amount < itemamount) continue;
+                        pu.AddFind("Box", sc.transform.position, amount.ToString());
+                    }
+                    foreach (BasePlayer bp in Resources.FindObjectsOfTypeAll<BasePlayer>())
+                    {
+                        PlayerInventory inventory = player.inventory;
+                        if (inventory == null) continue;
+                        int amount = inventory.GetAmount(item.itemid);
+                        if (amount < itemamount) continue;
+                        Dictionary<string, object> scdata = new Dictionary<string, object>();
+                        pu.AddFind(string.Format("{0} {1}", player.userID.ToString(), player.displayName), bp.transform.position, amount.ToString());
+                    }
+                    for (int i = 0; i < pu.Data.Count; i++)
+                    {
+                        returnstring += i.ToString() + " - " + pu.Data[i].ToString() + "\n";
+                    }
+                    if (cachedFinder.ContainsKey(puserid))
+                    {
+                        cachedFinder[puserid].Data.Clear();
+                        cachedFinder[puserid] = null;
+                        cachedFinder.Remove(puserid);
+                    }
+                    cachedFinder.Add(puserid, pu);
+                    break;
+                case "tp":
+                    if(player == null)
+                    {
+                        Print(iplayer, Lang("CantTP", player.UserIDString));
+                        return;
+                    }
+                    if(!hasPermission(iplayer, "TP"))
+                    {
+                        Print(iplayer, Lang("NotAllowed", player.UserIDString));
+                        return;
+                    }
+                    if (!cachedFinder.ContainsKey(puserid))
+                    {
+                        Print(iplayer, Lang("NoResults", player.UserIDString));
+                        return;
+                    }
+                    if (args.Length == 1)
+                    {
+                        Print(iplayer, Lang("SelectTargetFindID", player.UserIDString));
+                        return;
+                    }
+                    var fp = cachedFinder[puserid];
+                    var id = 0;
+                    int.TryParse(args[1], out id);
+                    if(id >= fp.Data.Count)
+                    {
+                        Print(iplayer, Lang("OutOfRange", player.UserIDString));
+                        return;
+                    }
+
+                    var data = cachedFinder[puserid].Data[id];
+                    player.MovePosition(data.Pos);
+                    player.ClientRPCPlayer(null, player, "ForcePositionTo", data.Pos);
+                    returnstring += data.ToString();
+                    break;
+                default:
+                    returnstring += Lang("FindSyntax", player.UserIDString, configData.chatS.commands[0]);
+                    break;
+            }
+            Print(iplayer, returnstring);
+            return;
         }
 
-        string GetMsg(string key, BasePlayer player = null)
+        #endregion Commands
+
+        #region Helpers
+
+        bool hasPermission(IPlayer player, string perm)
         {
-            return lang.GetMessage(key, this, player == null ? null : player.userID.ToString());
+            if (!configData.globalS.usePermission)
+            {
+                return true;
+            }
+            else if (perm.ToLower() == "find" && permission.UserHasPermission(player.Id, PERMISSION_FIND))
+            {
+                return true;
+            }
+            else if (perm.ToLower() == "tp" && permission.UserHasPermission(player.Id, PERMISSION_TP))
+            {
+                return true;
+            }
+            else if (configData.globalS.adminsAllowed && player.IsAdmin)
+            {
+                return true;
+            }
+
+            return false;
         }
 
         class FindData
@@ -89,8 +426,7 @@ namespace Oxide.Plugins
             public override string ToString()
             {
                 return string.Format("{0} - {1}{2}", TypeName, Pos.ToString(), Name == string.Empty ? string.Empty : (" - " + Name));
-            }
-
+            }            
         }
 
         class PlayerFinder
@@ -107,7 +443,6 @@ namespace Oxide.Plugins
                 this.Id = Id;
                 this.Online = Online;
             }
-
             public void AddFind(string TypeName, Vector3 Pos, string Name)
             {
                 Data.Add(new FindData(TypeName, Pos, Name));
@@ -159,7 +494,6 @@ namespace Oxide.Plugins
             return null;
         }
 
-
         private object FindPlayerID(string arg, BasePlayer source = null)
         {
             ulong userID = 0L;
@@ -169,10 +503,10 @@ namespace Oxide.Plugins
             var players = covalence.Players.FindPlayers(arg).ToList();
             if(players.Count > 1)
             {
-                var returnstring = GetMsg("Multiple players found:\n\r", source);
+                var returnstring = Lang("MultiplePlayers", source.UserIDString) + ":\n";
                 foreach(var p in players)
                 {
-                    returnstring += string.Format("{0} - {1}\n\r", p.Id, p.Name);
+                    returnstring += string.Format("{0} - {1}\n", p.Id, p.Name);
                 }
                 return returnstring;
             }
@@ -192,218 +526,19 @@ namespace Oxide.Plugins
                     return success;
             }
 
-            return GetMsg("No matching players found.", source);
+            return Lang("NoPlayers", source.UserIDString);
         }
 
-        string Find(BasePlayer player, string[] args)
+        private void Print(IPlayer player, string message)
         {
-            string returnstring = string.Empty;
-
-            if(!hasPermission(player, findPermission, findAuthlevel))
-            {
-                return GetMsg("You don't have the permission to use this command.", player);
-            }
-
-            if(args == null || args.Length == 0)
-            {
-                return GetMsg("ListCommands", player);
-            }
-            var puserid = player == null ? 0L : player.userID;
-            switch(args[0].ToLower())
-            {
-                case "player":
-                case "bag":
-                case "cupboard":
-                case "building":
-                    if(args.Length == 1)
-                    {
-                        return GetMsg("You need to select a target player.", player);
-                    }
-                    var f = FindPlayerID(args[1], player);
-                    if(!(f is ulong))
-                    {
-                        return f.ToString();
-                    }
-                    ulong targetID = (ulong)f;
-                    var d = GetPlayerInfo(targetID);
-                    returnstring = d.ToString() + ":\n\r";
-                    switch (args[0].ToLower())
-                    {
-                        case "player":
-                            var p = FindPosition(targetID);
-                            if(p == null)
-                            {
-                                returnstring += GetMsg("This player doesn't have a position", player);
-                            }
-                            else 
-                                d.AddFind("Position", (Vector3)p, string.Empty);
-                            break;
-                        case "bag":
-                            var bs = SleepingBag.FindForPlayer(targetID, true).ToList();
-                            if (bs.Count == 0)
-                            {
-                                returnstring += GetMsg("This player doesn't have any bags", player);
-                            }
-                            foreach(var b in bs)
-                            {
-                                d.AddFind(b.ShortPrefabName, b.transform.position, b.niceName);
-                            }
-                            break;
-                        case "cupboard":
-                            var cs = Resources.FindObjectsOfTypeAll<BuildingPrivlidge>().Where(x => x.authorizedPlayers.Any((ProtoBuf.PlayerNameID z) => z.userid == targetID)).ToList();
-                            if(cs.Count== 0)
-                            {
-                                returnstring += GetMsg("This player doesn't have any cupboard privileges", player);
-                            }
-                            foreach(var c in cs)
-                            {
-                                d.AddFind("Tool Cupboard", c.transform.position, string.Empty);
-                            }
-                            break;
-                        case "building":
-                            var bb = Resources.FindObjectsOfTypeAll<BuildingBlock>().Where(x => x.OwnerID == targetID).ToList();
-                            if (bb.Count == 0)
-                            {
-                                returnstring += GetMsg("This player hasn't built anything yet", player);
-                            }
-                            var dic = new Dictionary<uint, Dictionary<string, object>>();
-                            foreach(var b in bb)
-                            {
-                                if(!dic.ContainsKey(b.buildingID))
-                                {
-                                    dic.Add(b.buildingID, new Dictionary<string, object>
-                                    {
-                                        {"pos", b.transform.position },
-                                        {"num", 0 }
-                                    });
-                                }
-                                dic[b.buildingID]["num"] = (int)dic[b.buildingID]["num"] + 1;
-                            }
-                            foreach (var c in dic)
-                            {
-                                d.AddFind("Building", (Vector3)c.Value["pos"], c.Value["num"].ToString());
-                            }
-                            break;
-                        default:
-                            break;
-                    }
-                    for (int i = 0; i < d.Data.Count; i++)
-                    {
-                        returnstring += i.ToString() + " - " + d.Data[i].ToString() + "\n\r";
-                    }
-                    if (cachedFinder.ContainsKey(puserid))
-                    {
-                        cachedFinder[puserid].Data.Clear();
-                        cachedFinder[puserid] = null;
-                        cachedFinder.Remove(puserid);
-                    }
-                    cachedFinder.Add(puserid, d);
-                    break;
-                case "item":
-                    if(args.Length < 3)
-                    {
-                        return GetMsg("usage: /find item ITEMNAME MINAMOUNT optional:STEAMID.", player);
-                    }
-                    var pu = GetPlayerInfo(puserid);
-                    var itemname = args[1].ToLower();
-                    ulong ownerid = 0L;
-                    if (args.Length > 3)
-                        ulong.TryParse(args[3], out ownerid);
-                    var itemamount = 0;
-                    if(!(int.TryParse(args[2], out itemamount)))
-                    {
-                        return GetMsg("usage: /find item ITEMNAME MINAMOUNT optional:STEAMID.", player);
-                    }
-                    ItemDefinition item = null;
-                    for(int i = 0; i < ItemManager.itemList.Count; i++)
-                    {
-                        if(ItemManager.itemList[i].displayName.english.ToLower() == itemname)
-                        {
-                            item = ItemManager.itemList[i];
-                            break;
-                        }
-                    }
-                    if(item == null)
-                    {
-                        return GetMsg("You didn't use a valid item name.", player);
-                    }
-                    foreach (StorageContainer sc in Resources.FindObjectsOfTypeAll<StorageContainer>())
-                    {
-                        ItemContainer inventory = sc.inventory;
-                        if (inventory == null) continue;
-                        List<Item> list = inventory.itemList.FindAll((Item x) => x.info.itemid == item.itemid);
-                        int amount = 0;
-                        if (amount < itemamount) continue;
-                        pu.AddFind("Box", sc.transform.position, amount.ToString());
-                    }
-                    foreach (BasePlayer bp in Resources.FindObjectsOfTypeAll<BasePlayer>())
-                    {
-                        PlayerInventory inventory = player.inventory;
-                        if (inventory == null) continue;
-                        int amount = inventory.GetAmount(item.itemid);
-                        if (amount < itemamount) continue;
-                        Dictionary<string, object> scdata = new Dictionary<string, object>();
-                        pu.AddFind(string.Format("{0} {1}", player.userID.ToString(), player.displayName), bp.transform.position, amount.ToString());
-                    }
-                    for (int i = 0; i < pu.Data.Count; i++)
-                    {
-                        returnstring += i.ToString() + " - " + pu.Data[i].ToString() + "\n\r";
-                    }
-                    if (cachedFinder.ContainsKey(puserid))
-                    {
-                        cachedFinder[puserid].Data.Clear();
-                        cachedFinder[puserid] = null;
-                        cachedFinder.Remove(puserid);
-                    }
-                    cachedFinder.Add(puserid, pu);
-                    break;
-                case "tp":
-                    if(player == null)
-                    {
-                        return GetMsg("You are using the console, you can't tp!", player);
-                    }
-                    if (!cachedFinder.ContainsKey(puserid))
-                    {
-                        return GetMsg("You didn't find anything yet", player);
-                    }
-                    if (args.Length == 1)
-                    {
-                        return GetMsg("You need to select a target findid.", player);
-                    }
-                    var fp = cachedFinder[puserid];
-                    var id = 0;
-                    int.TryParse(args[1], out id);
-                    if(id >= fp.Data.Count)
-                    {
-                        return GetMsg("This id is out of range.", player);
-                    }
-
-                    var data = cachedFinder[puserid].Data[id];
-                    player.MovePosition(data.Pos);
-                    player.ClientRPCPlayer(null, player, "ForcePositionTo", data.Pos);
-                    returnstring += data.ToString();
-                    break;
-                default:
-                    returnstring += GetMsg("ListCommands", player);
-                    break;
-            }
-           
-
-
-            return returnstring;
+            var text = string.IsNullOrEmpty(configData.chatS.prefix) ? string.Empty : $"{configData.chatS.prefix}{message}";
+#if RUST
+            (player.Object as BasePlayer).SendConsoleCommand ("chat.add", 2, configData.chatS.steamIDIcon, text);
+            return;
+#endif
+            player.Message(text);
         }
 
-        [ChatCommand("find")]
-        void cmdChatFind(BasePlayer player, string command, string[] args)
-        {
-            SendReply(player, Find(player, args));
-        }
-
-        [ConsoleCommand("finder.find")]
-        void cmdConsoleFind(ConsoleSystem.Arg arg)
-        {
-            var player = arg.Player();
-            arg.ReplyWith(Find(player, arg.Args));
-        }
+        #endregion Helpers
     }
 }
