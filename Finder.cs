@@ -7,7 +7,7 @@ using Oxide.Core.Libraries.Covalence;
 
 namespace Oxide.Plugins
 {
-    [Info("Finder", "MON@H", "3.1.1")]
+    [Info("Finder", "MON@H", "3.1.2")]
     [Description("Find Players, SleepingBags, Doors, Sleepers, and teleport to them")]
     public class Finder : CovalencePlugin
     {
@@ -235,7 +235,7 @@ namespace Oxide.Plugins
                             break;
                         case "c":
                         case "cupboard":
-                            var cs = Resources.FindObjectsOfTypeAll<BuildingPrivlidge>().Where(x => x.authorizedPlayers.Any((ProtoBuf.PlayerNameID z) => z.userid == targetID)).ToList();
+                            var cs = Resources.FindObjectsOfTypeAll<BuildingPrivlidge>().Where(x => x.authorizedPlayers.Contains(targetID)).ToList();
                             if(cs.Count== 0)
                             {
                                 returnstring += Lang("NoCupboardPrivileges", player.UserIDString);
