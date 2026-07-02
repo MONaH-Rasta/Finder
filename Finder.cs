@@ -7,7 +7,7 @@ using Oxide.Core.Libraries.Covalence;
 
 namespace Oxide.Plugins
 {
-    [Info("Finder", "MON@H", "3.1.2")]
+    [Info("Finder", "MON@H", "3.1.3")]
     [Description("Find Players, SleepingBags, Doors, Sleepers, and teleport to them")]
     public class Finder : CovalencePlugin
     {
