@@ -7,7 +7,7 @@ using Oxide.Core.Libraries.Covalence;
 
 namespace Oxide.Plugins
 {
-    [Info("Finder", "MON@H", "3.1.0")]
+    [Info("Finder", "MON@H", "3.1.1")]
     [Description("Find Players, SleepingBags, Doors, Sleepers, and teleport to them")]
     public class Finder : CovalencePlugin
     {
@@ -126,11 +126,11 @@ namespace Oxide.Plugins
                 ["SyntaxError"] = "Syntax error occured!\n" +
                 "type <color=#FFFF00>/{0} <h | help></color> to view help",
                 ["FindSyntax"] = "Command usages:\n" +
-                "<color=#FFFF00>/{0} player <PLAYERNAME | STEAMID></color> - Find player with ID / all players with partial names.\n" +
-                "<color=#FFFF00>/{0} cupboard <PLAYERNAME | STEAMID></color> - Find all cupboards owned by a specific player.</color>\n" +
+                "<color=#FFFF00>/{0} <p | player> <PLAYERNAME | STEAMID></color> - Find player with ID / all players with partial names.\n" +
+                "<color=#FFFF00>/{0} <c | cupboard> <PLAYERNAME | STEAMID></color> - Find all cupboards owned by a specific player.</color>\n" +
                 "<color=#FFFF00>/{0} bag <PLAYERNAME | STEAMID></color> - Find all sleeping bags owned by a specific player.\n" +
-                "<color=#FFFF00>/{0} building <PLAYERNAME | STEAMID></color> - Find all buildings owned by a specific player.\n" +
-                "<color=#FFFF00>/{0} item <ITEMNAME> <MINAMOUNT></color> - Find all items owned by a specific player.\n" +
+                "<color=#FFFF00>/{0} <b | building> <PLAYERNAME | STEAMID></color> - Find all buildings owned by a specific player.\n" +
+                "<color=#FFFF00>/{0} <i | item> <ITEMNAME> <MINAMOUNT></color> - Find all items owned by a specific player.\n" +
                 "<color=#FFFF00>/{0} tp FINDID</color> - Teleport to any of your results.",
             }, this);
             lang.RegisterMessages(new Dictionary<string, string>
@@ -152,11 +152,11 @@ namespace Oxide.Plugins
                 ["SyntaxError"] = "Синтаксическая ошибка!\n" +
                 "напишите <color=#FFFF00>/{0} <h | help></color> чтобы отобразить подсказки",
                 ["FindSyntax"] = "Использование команд:\n" +
-                "<color=#FFFF00>/{0} player <PLAYERNAME | STEAMID></color> - Найти игрока по ID / всех игроков с частичным совпадением имён\n" +
-                "<color=#FFFF00>/{0} cupboard <PLAYERNAME | STEAMID></color> - Найти все шкафы, принадлежащие определенному игроку\n" +
+                "<color=#FFFF00>/{0} <p | player> <PLAYERNAME | STEAMID></color> - Найти игрока по ID / всех игроков с частичным совпадением имён\n" +
+                "<color=#FFFF00>/{0} <c | cupboard> <PLAYERNAME | STEAMID></color> - Найти все шкафы, принадлежащие определенному игроку\n" +
                 "<color=#FFFF00>/{0} bag <PLAYERNAME | STEAMID></color> - Найти все спальные мешки, принадлежащие определенному игроку\n" +
-                "<color=#FFFF00>/{0} building <PLAYERNAME | STEAMID></color> - Найти все здания, принадлежащие определенному игроку\n" +
-                "<color=#FFFF00>/{0} item <ITEMNAME> <MINAMOUNT></color> - Найти все предметы, принадлежащие определенному игроку\n" +
+                "<color=#FFFF00>/{0} <b | building> <PLAYERNAME | STEAMID></color> - Найти все здания, принадлежащие определенному игроку\n" +
+                "<color=#FFFF00>/{0} <i | item> <ITEMNAME> <MINAMOUNT></color> - Найти все предметы, принадлежащие определенному игроку\n" +
                 "<color=#FFFF00>/{0} tp FINDID</color> - Телепортация к любому из ваших результатов",
             }, this, "ru");
         }
@@ -189,10 +189,13 @@ namespace Oxide.Plugins
                 case "help":
                     Print(iplayer, Lang("FindSyntax", player.UserIDString, configData.chatS.commands[0]));
                     return;
-                case "player":
+                case "b":
                 case "bag":
-                case "cupboard":
                 case "building":
+                case "c":
+                case "cupboard":
+                case "p":
+                case "player":
                     if(args.Length == 1)
                     {
                         Print(iplayer, Lang("SelectTargetPlayer", player.UserIDString));
@@ -209,6 +212,7 @@ namespace Oxide.Plugins
                     returnstring = d.ToString() + ":\n";
                     switch (args[0].ToLower())
                     {
+                        case "p":                        
                         case "player":
                             var p = FindPosition(targetID);
                             if(p == null)
@@ -217,7 +221,7 @@ namespace Oxide.Plugins
                             }
                             else 
                                 d.AddFind("Position", (Vector3)p, string.Empty);
-                            break;
+                            break;                            
                         case "bag":
                             var bs = SleepingBag.FindForPlayer(targetID, true).ToList();
                             if (bs.Count == 0)
@@ -229,6 +233,7 @@ namespace Oxide.Plugins
                                 d.AddFind(b.ShortPrefabName, b.transform.position, b.niceName);
                             }
                             break;
+                        case "c":
                         case "cupboard":
                             var cs = Resources.FindObjectsOfTypeAll<BuildingPrivlidge>().Where(x => x.authorizedPlayers.Any((ProtoBuf.PlayerNameID z) => z.userid == targetID)).ToList();
                             if(cs.Count== 0)
@@ -240,6 +245,7 @@ namespace Oxide.Plugins
                                 d.AddFind("Tool Cupboard", c.transform.position, string.Empty);
                             }
                             break;
+                        case "b":
                         case "building":
                             var bb = Resources.FindObjectsOfTypeAll<BuildingBlock>().Where(x => x.OwnerID == targetID).ToList();
                             if (bb.Count == 0)
@@ -280,6 +286,7 @@ namespace Oxide.Plugins
                     }
                     cachedFinder.Add(puserid, d);
                     break;
+                case "i":
                 case "item":
                     if(args.Length < 3)
                     {
@@ -391,21 +398,16 @@ namespace Oxide.Plugins
         bool hasPermission(IPlayer player, string perm)
         {
             if (!configData.globalS.usePermission)
-            {
                 return true;
-            }
-            else if (perm.ToLower() == "find" && permission.UserHasPermission(player.Id, PERMISSION_FIND))
-            {
+            
+            if (perm.ToLower() == "find" && permission.UserHasPermission(player.Id, PERMISSION_FIND))
                 return true;
-            }
-            else if (perm.ToLower() == "tp" && permission.UserHasPermission(player.Id, PERMISSION_TP))
-            {
+            
+            if (perm.ToLower() == "tp" && permission.UserHasPermission(player.Id, PERMISSION_TP))
                 return true;
-            }
-            else if (configData.globalS.adminsAllowed && player.IsAdmin)
-            {
+            
+            if (configData.globalS.adminsAllowed && player.IsAdmin)
                 return true;
-            }
 
             return false;
         }
